@@ -1,4 +1,4 @@
-# notes-k8s
+# note-platform
 
 A small notes app: a React frontend, a FastAPI backend, and PostgreSQL. The app itself is simple on purpose. The interesting part is how it is packaged and run — Docker images, Docker Compose for local development, Kubernetes for the cluster, and GitHub Actions to build and deploy it.
 
