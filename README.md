@@ -41,6 +41,28 @@ Prometheus scrapes `/metrics` on each backend pod. Grafana reads Prometheus. The
 
 Docker Compose runs the frontend, backend, and Postgres on the local machine, without Ingress, Prometheus, or Grafana.
 
+## Kubernetes layers
+
+Everything below the Ingress lives in the `note-platform` namespace. The ingress controller itself runs in `ingress-nginx`.
+
+```mermaid
+flowchart TB
+  ingress["Ingress<br/>localhost and grafana.localhost"]
+  services["Services<br/>frontend, backend, db, prometheus, grafana"]
+  workloads["Workloads<br/>Deployments and the Postgres StatefulSet"]
+  pods["Pods"]
+  config["Secret postgres<br/>ConfigMaps for Prometheus and Grafana"]
+  disk["Persistent volume<br/>data-postgres-0"]
+
+  ingress --> services
+  services --> workloads
+  workloads --> pods
+  config --> pods
+  disk --> pods
+```
+
+A request hits an Ingress rule, which selects a Service. The Service selects pods from a Deployment or the StatefulSet. The `postgres` Secret supplies database settings to the Postgres and backend pods. Only `postgres-0` mounts the volume.
+
 ## Tech stack
 
 | Layer | Tool |
