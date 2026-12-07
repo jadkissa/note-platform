@@ -1,81 +1,99 @@
 # note-platform
 
-A small notes app: a React frontend, a FastAPI backend, and PostgreSQL. The app itself is simple on purpose. The interesting part is how it is packaged and run — Docker images, Docker Compose for local development, Kubernetes for the cluster, and GitHub Actions to build and deploy it.
+A notes application with a React frontend, a FastAPI backend, and PostgreSQL. The application is intentionally small. The project is about how it is built and operated: container images, Docker Compose for local development, Kubernetes on Docker Desktop, and Prometheus and Grafana for metrics.
 
-There is no authentication. Anyone who can reach the app can create and list notes.
+There is no authentication. Anyone who can reach the application can create and list notes.
 
 ## What it does
 
 - `POST /notes` creates a note
 - `GET /notes` lists every note
-- The UI is a form to add a note and a list of the notes already stored
+- The interface is a form and a list of the notes already stored
 
-Interactive API docs are served by FastAPI at `/docs`.
+FastAPI serves interactive API documentation at `/docs` on the backend. The backend also exposes `GET /health` and `GET /metrics`.
 
 ## Architecture
 
-```
-Browser
-   │
-   ▼
-Ingress ──► Frontend (React, served by Nginx)
-   │
-   └─────► Backend (FastAPI) ──► PostgreSQL (persistent volume)
+```mermaid
+flowchart TB
+  browser[Browser]
+  ingress[Ingress]
+  frontend[Frontend<br/>React, served by Nginx]
+  backend[Backend<br/>FastAPI, two replicas]
+  db[(PostgreSQL)]
+  grafana[Grafana]
+  prometheus[Prometheus]
+
+  browser --> ingress
+  ingress -->|"localhost"| frontend
+  ingress -->|"grafana.localhost"| grafana
+  frontend -->|"/notes"| backend
+  backend --> db
+  backend -->|"/metrics"| prometheus
+  grafana --> prometheus
 ```
 
-The browser talks to the frontend. Nginx serves the built React app and proxies `/api` to the backend, so the UI does not call the API on a separate origin. The backend is the only service that talks to PostgreSQL. The database password lives in a Kubernetes Secret; other settings live in a ConfigMap. Postgres data is stored on a persistent volume, so it survives a pod restart.
+The browser talks only to the frontend. Nginx serves the built React application and proxies `/notes` to the backend, so the interface and the API share one origin. The backend is the only process that connects to PostgreSQL.
 
-Locally, Docker Compose runs the same three processes without the ingress.
+On Kubernetes, the database password and `DATABASE_URL` live in a Secret named `postgres`. That Secret is created in the cluster and is not stored in the repository. Postgres data is stored on a persistent volume, so it survives a pod restart. Notes are stored in Postgres, so either backend replica can serve a request.
+
+Prometheus scrapes `/metrics` on each backend pod. Grafana reads Prometheus. The public Ingress does not expose `/metrics`.
+
+Docker Compose runs the frontend, backend, and Postgres on the local machine, without Ingress, Prometheus, or Grafana.
 
 ## Tech stack
 
 | Layer | Tool |
 |---|---|
-| Backend | FastAPI (Python) |
-| Database | PostgreSQL |
+| Backend | FastAPI (Python 3.11) |
+| Database | PostgreSQL 16 |
 | Frontend | React, served by Nginx |
 | Local runtime | Docker, Docker Compose |
-| Cluster | Kubernetes (kind or minikube) on macOS |
-| CI/CD | GitHub Actions |
+| Cluster | Kubernetes in Docker Desktop |
+| Ingress | ingress-nginx |
+| Metrics | Prometheus, Grafana |
+| CI | GitHub Actions |
 
 ## Repository layout
 
 ```
-├── backend/                 # FastAPI app and its Dockerfile
+├── backend/                 # FastAPI app, tests, and Dockerfile
 ├── frontend/                # React app, Dockerfile, and nginx.conf
 ├── k8s/                     # Kubernetes manifests
-├── .github/workflows/       # CI and deploy workflows
-├── docker-compose.yml       # backend, frontend, and Postgres for local use
+│   ├── namespaces.yaml
+│   ├── postgres.yaml        # StatefulSet and Service db
+│   ├── backend.yaml         # Deployment and Service, 2 replicas
+│   ├── frontend.yaml        # Deployment and Service, 2 replicas
+│   ├── ingress.yaml         # localhost -> frontend
+│   ├── prometheus.yaml      # scrape config, Deployment, and Service
+│   └── grafana.yaml         # Grafana, datasource, and grafana.localhost
+├── .github/workflows/ci.yml # tests and image builds
+├── docker-compose.yaml
 └── README.md
 ```
 
-The frontend image is a multi-stage build: Node compiles the app, then Nginx serves the static files. The backend image is a single Python image. Compose starts Postgres with a healthcheck so the backend waits until the database accepts connections, and it mounts a volume so database files survive `docker compose down`.
+Both application images are multi-stage builds. Node compiles the React app, then Nginx serves the static files. The backend installs Python dependencies in a builder stage, then copies them into a smaller runtime image. Compose starts Postgres with a healthcheck so the backend waits until the database accepts connections, and it mounts a volume so database files survive `docker compose down`.
 
-Kubernetes manifests cover:
+Every application pod has readiness and liveness probes, plus resource requests and limits. The backend Deployment runs two replicas.
 
-- Postgres as a StatefulSet (or Deployment), with a PersistentVolumeClaim and a Service
-- Backend and frontend Deployments and Services
-- A Secret for the database password and a ConfigMap for settings
-- An Ingress so the app is reachable from the browser
-- Readiness and liveness probes, plus resource requests and limits, on the app pods
+## Observability
 
-The backend Deployment is meant to run more than one replica. Notes are stored in Postgres, so any replica can serve a request.
+The backend uses `prometheus-fastapi-instrumentator` to publish request count, latency, and status code at `/metrics`. Prometheus runs in the `note-platform` namespace and discovers the two backend pods by label, so each replica is scraped. Grafana is provisioned with Prometheus as its default datasource.
 
-## CI/CD
+In Grafana, open **Explore** and query `up` or `http_requests_total`. `up` is `1` when a backend scrape succeeded. Kubernetes pod phase and restart counts are not exported. Use `kubectl get pods -n note-platform` for those.
 
-Workflows live in `.github/workflows/`.
+## CI
 
-`ci.yml` runs on every push and pull request. It runs the backend tests and builds the backend and frontend images. It does not deploy.
-
-`deploy.yml` runs after those images build successfully on the main branch. It pushes them to a container registry and applies the manifests in `k8s/`.
+`.github/workflows/ci.yml` runs on every push and pull request. It runs the backend tests against PostgreSQL and builds the backend and frontend images. It does not deploy.
 
 ## Prerequisites
 
 ```bash
-brew install --cask docker     # Docker Desktop
-brew install kubectl kind      # or: brew install minikube
-brew install node python
+brew install --cask docker     # Docker Desktop, including kubectl
+brew install node python       # to work on the app outside containers
 ```
+
+Enable Kubernetes in Docker Desktop under **Settings**, then **Kubernetes**, and leave it enabled. `kubectl` comes with Docker Desktop. Resetting the cluster, or turning Kubernetes off, deletes the namespace, the Secret, and the Postgres volume.
 
 ## Running it
 
@@ -92,14 +110,54 @@ docker compose up --build
 
 ### Kubernetes
 
-Create a local cluster, load the images you just built into it, then:
+From the repository root, with Kubernetes enabled, build the images named in the manifests:
+
+```bash
+docker build -t note-platform-backend:metrics ./backend
+docker build -t note-platform-frontend:latest ./frontend
+```
+
+Install the NGINX ingress controller once per cluster. This manifest is upstream. It is not part of this repository.
+
+```bash
+kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.15.1/deploy/static/provider/cloud/deploy.yaml
+kubectl get pods -n ingress-nginx
+```
+
+Wait until `ingress-nginx-controller` is `1/1` and `Running`.
+
+Create the namespace, then the Secret the Postgres and backend pods read:
+
+```bash
+kubectl apply -f k8s/namespaces.yaml
+
+kubectl create secret generic postgres \
+  --namespace note-platform \
+  --from-literal=POSTGRES_USER=notes \
+  --from-literal=POSTGRES_PASSWORD=notes \
+  --from-literal=POSTGRES_DB=notes \
+  --from-literal=DATABASE_URL=postgresql+psycopg://notes:notes@db:5432/notes
+```
+
+Apply the manifests and wait until every pod is `1/1` and `Running`:
 
 ```bash
 kubectl apply -f k8s/
-kubectl get pods
+kubectl get pods -n note-platform
 ```
 
-Open the app through the Ingress address once the pods are ready.
+- Notes: http://localhost
+- Grafana: http://grafana.localhost (`admin` / `admin`)
+
+Open `localhost`, not `127.0.0.1`. The Ingress matches the hostname `localhost`. On the first deploy, a backend pod may restart once if it starts before Postgres is accepting connections. The next start succeeds.
+
+API docs stay on the backend Service. Forward them to the machine when you need them:
+
+```bash
+kubectl port-forward -n note-platform svc/backend 8000:8000
+```
+
+Then open http://localhost:8000/docs.
 
 ## Author
 
