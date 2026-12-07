@@ -28,7 +28,7 @@ spec:
     spec:
       containers:
         - name: backend
-          image: note-platform-backend:latest
+          image: note-platform-backend:metrics
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
