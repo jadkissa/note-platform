@@ -106,7 +106,27 @@ In Grafana, open **Explore** and query `up` or `http_requests_total`. `up` is `1
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push and pull request. It runs the backend tests against PostgreSQL and builds the backend and frontend images. It does not deploy.
+`.github/workflows/ci.yml` runs on every push and pull request. The two jobs start together. Neither job deploys to the cluster.
+
+```mermaid
+flowchart TB
+  trigger["Push or pull request"]
+  test["Job: test"]
+  build["Job: build"]
+  pg["PostgreSQL 16 service<br/>database notes_test"]
+  pytest["pytest"]
+  backendImage["Image note-platform-backend"]
+  frontendImage["Image note-platform-frontend"]
+
+  trigger --> test
+  trigger --> build
+  test --> pg
+  pg --> pytest
+  build --> backendImage
+  build --> frontendImage
+```
+
+`test` checks out the repository, installs Python 3.11 and the backend requirements, and runs `pytest` against the Postgres service. `build` checks out the repository and builds both images. The images stay on the GitHub runner.
 
 ## Prerequisites
 
